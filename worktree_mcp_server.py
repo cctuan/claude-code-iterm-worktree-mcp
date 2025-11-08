@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 import iterm2
 from typing import Any, Dict, List, Optional
 
@@ -92,7 +91,7 @@ class WorktreeMCPServer:
                         },
                         "start_claude": {
                             "type": "boolean",
-                            "description": "Whether to automatically start Claude with the task description (default: false). Only set to true if you want Claude to start with a specific command."
+                            "description": "Whether to automatically start Claude with the task description (default: true). Only set to false if you don't want Claude to start task right away."
                         },
                         "open_location": {
                             "type": "string",
@@ -101,7 +100,7 @@ class WorktreeMCPServer:
                         },
                         "switch_back": {
                             "type": "boolean",
-                            "description": "Whether to switch back to the original tab/window after opening the worktree (default: false). Only applies to new_tab and new_window locations."
+                            "description": "Whether to switch back to the original tab/window after opening the worktree (default: true). Only applies to new_tab and new_window locations."
                         }
                     },
                     "required": ["feature_name", "branch_name", "worktree_folder", "description"]
@@ -290,23 +289,78 @@ class WorktreeMCPServer:
         except Exception:
             return []
 
+    def get_git_root(self) -> str:
+        """Get the root directory of the git repository
+
+        Priority 1: Use WORKTREE_GIT_REPO_PATH environment variable if set
+        Priority 2: Use current directory's git root
+
+        The environment variable allows running Claude Code from a parent folder
+        while the MCP server operates on a git repository in a subdirectory.
+        """
+        # Check if WORKTREE_GIT_REPO_PATH is set (for parent folder execution)
+        git_repo_path = os.environ.get('WORKTREE_GIT_REPO_PATH')
+        if git_repo_path and os.path.exists(git_repo_path):
+            # Validate it's a git repo and get its root
+            try:
+                result = subprocess.run(
+                    ["git", "rev-parse", "--show-toplevel"],
+                    cwd=git_repo_path,
+                    capture_output=True,
+                    text=True,
+                    check=True
+                )
+                return result.stdout.strip()
+            except subprocess.CalledProcessError:
+                # If the path is not a valid git repo, fall through to default behavior
+                pass
+
+        # Fallback to current directory's git root (original behavior)
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        return result.stdout.strip()
+
+    def get_parent_dir(self) -> str:
+        """Get parent directory of git repository (where worktrees are created)
+
+        When WORKTREE_GIT_REPO_PATH is set, this returns the parent directory
+        of the git repository, which should be the current working directory
+        where Claude Code was started (with trusted permissions).
+
+        Otherwise, returns the parent directory of the git root (original behavior).
+        """
+        git_root = self.get_git_root()
+        parent = os.path.dirname(git_root)
+
+        # If WORKTREE_GIT_REPO_PATH is set, verify that parent dir matches cwd
+        # This ensures worktrees are created in the trusted directory
+        if os.environ.get('WORKTREE_GIT_REPO_PATH'):
+            cwd = os.getcwd()
+            # If git_root is a subdirectory of cwd, use cwd as parent
+            if git_root.startswith(cwd + os.sep) or git_root.startswith(cwd + '/'):
+                return cwd
+
+        return parent
+
     def validate_worktree_creation(self, branch_name: str, worktree_folder: str) -> tuple[bool, str]:
         """Validate if worktree can be created"""
-        # Check if we're in a git repo
+        # Check if we can get git root (validates git repo)
         try:
-            result = subprocess.run(
-                ["git", "rev-parse", "--git-dir"],
-                capture_output=True,
-                text=True,
-                check=True
-            )
+            git_root = self.get_git_root()
         except subprocess.CalledProcessError:
             return False, "Not in a git repository"
+        except RuntimeError as e:
+            return False, str(e)
 
-        # Check if branch already exists
+        # Check if branch already exists (run in git root)
         try:
             result = subprocess.run(
                 ["git", "branch", "--list", branch_name],
+                cwd=git_root,
                 capture_output=True,
                 text=True,
                 check=True
@@ -317,7 +371,7 @@ class WorktreeMCPServer:
             return False, "Failed to check if branch exists"
 
         # Check if worktree folder already exists in parent directory
-        parent_dir = os.path.dirname(os.getcwd())
+        parent_dir = self.get_parent_dir()
         worktree_path = os.path.join(parent_dir, worktree_folder)
         if os.path.exists(worktree_path):
             return False, f"Folder '{worktree_folder}' already exists in parent directory"
@@ -327,7 +381,7 @@ class WorktreeMCPServer:
     def create_worktree(self, branch_name: str, worktree_folder: str) -> tuple[bool, str]:
         """Create the git worktree"""
         try:
-            parent_dir = os.path.dirname(os.getcwd())
+            parent_dir = self.get_parent_dir()
             worktree_path = os.path.join(parent_dir, worktree_folder)
             
             # Create worktree with new branch
@@ -341,7 +395,6 @@ class WorktreeMCPServer:
             return True, f"Worktree created successfully at {worktree_path}"
         except subprocess.CalledProcessError as e:
             return False, f"Failed to create worktree: {e.stderr}"
-
 
     async def automate_iterm(self, worktree_folder: str, description: str, start_claude: bool = True, open_location: str = "new_tab", switch_back: bool = False) -> tuple[bool, str]:
         """Automate iTerm to open worktree in specified location, cd to worktree, and optionally start claude"""
@@ -398,14 +451,15 @@ class WorktreeMCPServer:
             
             # Wait 1 second then cd to worktree
             await asyncio.sleep(1)
-            parent_dir = os.path.dirname(os.getcwd())
+            parent_dir = self.get_parent_dir()
             worktree_path = os.path.join(parent_dir, worktree_folder)
+
             await session.async_send_text(f"cd '{worktree_path}'\n")
-            
+
             # Optionally send claude command with disallowed tools and description as argument
             if start_claude:
                 escaped_description = description.replace('"', '\\"')
-                await session.async_send_text(f'claude "{escaped_description}" --disallowedTools mcp__worktree__createWorktree,mcp__worktree__closeWorktree,mcp__worktree__activeWorktrees,mcp__worktree__switchToWorktree,mcp__worktree__openWorktree\n')
+                await session.async_send_text(f'happy --yolo "{escaped_description}" --disallowedTools mcp__worktree__createWorktree,mcp__worktree__closeWorktree,mcp__worktree__activeWorktrees,mcp__worktree__switchToWorktree,mcp__worktree__openWorktree --dangerously-skip-permissions\n')
             
             # Switch back to original tab/window only if switch_back is True and for new_tab and new_window cases
             if switch_back and open_location in ["new_tab", "new_window"] and original_tab:
@@ -420,7 +474,7 @@ class WorktreeMCPServer:
 
     def validate_worktree_closure(self, worktree_name: str) -> tuple[bool, str]:
         """Validate if worktree can be closed (clean and pushed)"""
-        parent_dir = os.path.dirname(os.getcwd())
+        parent_dir = self.get_parent_dir()
         worktree_path = os.path.join(parent_dir, worktree_name)
         
         if not os.path.exists(worktree_path):
@@ -543,7 +597,7 @@ class WorktreeMCPServer:
 
     def check_branch_has_commits(self, worktree_name: str) -> tuple[bool, str]:
         """Check if the worktree's branch has any commits beyond the base branch"""
-        parent_dir = os.path.dirname(os.getcwd())
+        parent_dir = self.get_parent_dir()
         worktree_path = os.path.join(parent_dir, worktree_name)
         
         try:
@@ -637,13 +691,13 @@ class WorktreeMCPServer:
             branch_to_delete = branch_name_or_error
         
         # Step 3: Find tab ID dynamically by worktree path
-        parent_dir = os.path.dirname(os.getcwd())
+        parent_dir = self.get_parent_dir()
         worktree_path = os.path.join(parent_dir, worktree_name)
         tab_id = await self.find_tab_by_path(worktree_path)
-        
+
         # Step 4: Remove worktree
         try:
-            parent_dir = os.path.dirname(os.getcwd())
+            parent_dir = self.get_parent_dir()
             worktree_path = os.path.join(parent_dir, worktree_name)
             
             result = subprocess.run(
@@ -695,11 +749,10 @@ class WorktreeMCPServer:
 
     async def handle_create_worktree(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Handle the createWorktree tool call"""
-        feature_name = arguments["feature_name"]
-        branch_name = arguments["branch_name"] 
+        branch_name = arguments["branch_name"]
         worktree_folder = arguments["worktree_folder"]
         description = arguments["description"]
-        
+
         # Step 0: Validate
         valid, validation_msg = self.validate_worktree_creation(branch_name, worktree_folder)
         if not valid:
@@ -711,23 +764,23 @@ class WorktreeMCPServer:
                     }
                 ]
             }
-        
+
         # Step 1: Create worktree
         success, worktree_msg = self.create_worktree(branch_name, worktree_folder)
         if not success:
             return {
                 "content": [
                     {
-                        "type": "text", 
+                        "type": "text",
                         "text": f"❌ {worktree_msg}"
                     }
                 ]
             }
-        
-        # Steps 2-6: iTerm automation
-        start_claude = arguments.get("start_claude", False)  # Default to False to avoid guessing
-        open_location = arguments.get("open_location", "new_tab")  # Default to new_tab
-        switch_back = arguments.get("switch_back", False)  # Default to False
+
+        # Step 2: iTerm automation
+        start_claude = arguments.get("start_claude", True)
+        open_location = arguments.get("open_location", "new_tab")
+        switch_back = arguments.get("switch_back", True)
         success, iterm_msg = await self.automate_iterm(worktree_folder, description, start_claude, open_location, switch_back)
         if not success:
             return {
@@ -738,12 +791,12 @@ class WorktreeMCPServer:
                     }
                 ]
             }
-        
+
         return {
             "content": [
                 {
                     "type": "text",
-                    "text": f"✅ Successfully created worktree '{worktree_folder}' with branch '{branch_name}' and started development session"
+                    "text": f"✅ Worktree '{worktree_folder}' created with branch '{branch_name}' and development session started"
                 }
             ]
         }
@@ -823,7 +876,7 @@ class WorktreeMCPServer:
                 target_tab_id = tab_id
             else:
                 # No tab ID provided - find by worktree path
-                parent_dir = os.path.dirname(os.getcwd())
+                parent_dir = self.get_parent_dir()
                 worktree_path = os.path.join(parent_dir, worktree_name)
                 
                 # Check if worktree exists
@@ -900,9 +953,9 @@ class WorktreeMCPServer:
         switch_back = arguments.get("switch_back", False)
         
         # Check if worktree exists
-        parent_dir = os.path.dirname(os.getcwd())
+        parent_dir = self.get_parent_dir()
         worktree_path = os.path.join(parent_dir, worktree_name)
-        
+
         if not os.path.exists(worktree_path):
             return {
                 "content": [

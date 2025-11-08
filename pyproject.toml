@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "worktree-mcp-server"
-version = "1.0.0"
+version = "1.0.91"
 description = "MCP server for git worktree management with iTerm2 integration"
 readme = "README.md"
 requires-python = ">=3.10"

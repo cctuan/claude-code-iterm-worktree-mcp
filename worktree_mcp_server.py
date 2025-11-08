@@ -11,37 +11,59 @@ from typing import Any, Dict, List, Optional
 
 
 class WorktreeMCPServer:
+    ITERM_API_ERROR_MESSAGE = (
+        "Cannot connect to iTerm2 Python API (port 1912). "
+        "Please enable the Python API in iTerm2:\n"
+        "1. Open iTerm2 Preferences (⌘+,)\n"
+        "2. Go to General → Magic\n"
+        "3. Check 'Enable Python API'\n"
+        "4. Restart iTerm2"
+    )
+
     def __init__(self):
         # Check if running in iTerm
         self.is_iterm = self.detect_iterm()
-        
+
         # Only provide tools if running in iTerm
         self.tools = self.get_tools() if self.is_iterm else []
 
+    @staticmethod
+    async def create_iterm_connection():
+        """Create iTerm2 connection with better error handling"""
+        try:
+            return await iterm2.Connection.async_create()
+        except OSError as e:
+            if "Connect call failed" in str(e) and "1912" in str(e):
+                raise ConnectionError(WorktreeMCPServer.ITERM_API_ERROR_MESSAGE) from e
+            raise
+
     def detect_iterm(self) -> bool:
         """Detect if the MCP server is running in iTerm"""
-        try:
-            # Check environment variables that iTerm sets
-            term_program = os.environ.get('TERM_PROGRAM', '')
-            if term_program == 'iTerm.app':
-                return True
-            
-            # Try to connect to iTerm to verify it's available
-            import asyncio
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+        # Check environment variables that iTerm sets
+        term_program = os.environ.get('TERM_PROGRAM', '')
+        if term_program == 'iTerm.app':
+            return True
+
+        # Try to connect to iTerm to verify it's available
+        import asyncio
+        import warnings
+
+        # Suppress all warnings during iTerm detection to avoid RuntimeWarning noise
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             try:
-                connection = loop.run_until_complete(iterm2.Connection.async_create())
-                loop.run_until_complete(connection.async_close())
-                return True
-            except:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                try:
+                    connection = loop.run_until_complete(iterm2.Connection.async_create())
+                    loop.run_until_complete(connection.async_close())
+                    return True
+                except:
+                    return False
+                finally:
+                    loop.close()
+            except Exception:
                 return False
-            finally:
-                loop.close()
-                
-        except Exception as e:
-            print(f"Warning: Could not detect iTerm: {e}", file=sys.stderr)
-            return False
 
     def get_tools(self) -> List[Dict[str, Any]]:
         """Get the list of available tools"""
@@ -158,7 +180,7 @@ class WorktreeMCPServer:
     async def find_tab_by_path(self, worktree_path: str) -> Optional[str]:
         """Find iTerm2 tab ID that has the given worktree path as working directory"""
         try:
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             # Normalize the worktree path for comparison
@@ -189,7 +211,7 @@ class WorktreeMCPServer:
     async def find_all_tabs_by_path(self, worktree_path: str) -> List[Dict[str, Any]]:
         """Find all iTerm2 tabs that have the given worktree path as working directory"""
         try:
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             # Normalize the worktree path for comparison
@@ -325,7 +347,7 @@ class WorktreeMCPServer:
         """Automate iTerm to open worktree in specified location, cd to worktree, and optionally start claude"""
         try:
             # Connect to iTerm
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             # Get current window and session for context
@@ -390,7 +412,9 @@ class WorktreeMCPServer:
                 await original_tab.async_select()
             
             return True, f"iTerm automation completed successfully ({open_location})"
-            
+
+        except ConnectionError as e:
+            return False, str(e)
         except Exception as e:
             return False, f"iTerm automation failed: {str(e)}"
 
@@ -484,7 +508,7 @@ class WorktreeMCPServer:
     async def check_iterm_tab_exists(self, tab_id: str) -> bool:
         """Check if iTerm tab exists"""
         try:
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             # Find tab by ID
@@ -502,7 +526,7 @@ class WorktreeMCPServer:
     async def close_iterm_tab(self, tab_id: str) -> tuple[bool, str]:
         """Close iTerm tab if it exists"""
         try:
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             # Find tab by ID
@@ -777,9 +801,9 @@ class WorktreeMCPServer:
         """Handle the switchToWorktree tool call"""
         worktree_name = arguments["worktree_name"]
         tab_id = arguments.get("tab_id")
-        
+
         try:
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             target_tab_id = None
@@ -848,7 +872,16 @@ class WorktreeMCPServer:
                     }
                 ]
             }
-            
+
+        except ConnectionError as e:
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"❌ {str(e)}"
+                    }
+                ]
+            }
         except Exception as e:
             return {
                 "content": [
@@ -903,7 +936,7 @@ class WorktreeMCPServer:
         
         # Open worktree in specified location
         try:
-            connection = await iterm2.Connection.async_create()
+            connection = await self.create_iterm_connection()
             app = await iterm2.async_get_app(connection)
             
             # Get current window and session for context
@@ -1005,7 +1038,16 @@ class WorktreeMCPServer:
                     }
                 ]
             }
-            
+
+        except ConnectionError as e:
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"❌ {str(e)}"
+                    }
+                ]
+            }
         except Exception as e:
             return {
                 "content": [
@@ -1072,7 +1114,7 @@ async def handle_message(message: Dict[str, Any]) -> Dict[str, Any]:
             "isError": True
         }
 
-async def main():
+async def async_main():
     """Main MCP server loop"""
     # Read messages from stdin and write responses to stdout
     while True:
@@ -1080,25 +1122,25 @@ async def main():
             line = sys.stdin.readline()
             if not line:
                 break
-                
+
             message = json.loads(line.strip())
             response = await handle_message(message)
-            
+
             # Send response with proper MCP format
             response_obj = {
                 "jsonrpc": "2.0",
                 "id": message.get("id"),
                 "result": response
             }
-            
+
             print(json.dumps(response_obj))
             sys.stdout.flush()
-            
+
         except EOFError:
             break
         except Exception as e:
             error_response = {
-                "jsonrpc": "2.0", 
+                "jsonrpc": "2.0",
                 "id": message.get("id") if 'message' in locals() else None,
                 "error": {
                     "code": -32603,
@@ -1108,5 +1150,9 @@ async def main():
             print(json.dumps(error_response))
             sys.stdout.flush()
 
+def main():
+    """Entry point for the MCP server"""
+    asyncio.run(async_main())
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

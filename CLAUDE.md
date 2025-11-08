@@ -2,17 +2,31 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Prerequisites
+
+**Important**: Before using this MCP server, you must enable iTerm2's Python API:
+
+1. Open iTerm2 Preferences (`⌘+,`)
+2. Go to `General` → `Magic`
+3. Check **"Enable Python API"**
+4. Restart iTerm2
+
+Without this, you'll see connection errors on port 1912.
+
 ## Development Commands
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
+# Run the MCP server directly with uvx (recommended)
+uvx --from . worktree-mcp-server
 
-# Run the MCP server directly (for testing)
+# Or run with local Python installation (for testing)
 python3 worktree_mcp_server.py
 
-# Add to Claude Code MCP configuration
-claude mcp add -s user worktree -- python3 path/to/worktree_mcp_server.py
+# Add to Claude Code MCP configuration (using uvx)
+claude mcp add -s user worktree -- uvx --from /path/to/claude-code-iterm-worktree-mcp worktree-mcp-server
+
+# Or add with direct Python (legacy method)
+claude mcp add -s user worktree -- python3 /path/to/worktree_mcp_server.py
 ```
 
 ## Architecture Overview

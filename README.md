@@ -4,12 +4,45 @@ A Model Context Protocol (MCP) server that automates git worktree management wit
 
 https://github.com/user-attachments/assets/16188878-8fe8-450c-b2a3-cfd617d74f43
 
+## Prerequisites
+
+### iTerm2 Python API Setup (Required)
+
+Before using this MCP server, you **must** enable iTerm2's Python API:
+
+1. **Enable Python API in iTerm2**
+   - Open iTerm2 Preferences (`⌘+,`)
+   - Go to `General` → `Magic`
+   - Check **"Enable Python API"**
+   - Allow macOS Accessibility permissions if prompted
+
+2. **Install Python Runtime** (Optional but recommended)
+   - In iTerm2: `Scripts` → `Manage` → `Install Python Runtime`
+   - This ensures iTerm2 has the necessary Python environment
+
+3. **Verify Setup**
+   - Restart iTerm2
+   - The API should now be listening on port 1912
+
+> ⚠️ **Common Error**: If you see `[Errno 61] Connect call failed ('127.0.0.1', 1912)`, it means the Python API is not enabled. Follow the steps above.
+
 ## Installation
 
-Add to Claude Code:
+### Using uvx (Recommended)
+
+The easiest way to use this MCP server is with `uvx`, which automatically handles dependencies:
 
 ```bash
-claude mcp add -s user worktree -- python3 path/to/worktree_mcp_server.py
+claude mcp add -s user worktree -- uvx --from /path/to/claude-code-iterm-worktree-mcp worktree-mcp-server
+```
+
+### Using Python directly (Legacy)
+
+Alternatively, you can install dependencies manually and run with Python:
+
+```bash
+pip install iterm2
+claude mcp add -s user worktree -- python3 /path/to/worktree_mcp_server.py
 ```
 
 ## Features
